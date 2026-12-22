@@ -3,7 +3,7 @@
  * turkanime.to - Turkce altyazili anime kaynagi
  *
  * Akis: TMDB bilgisi -> turkanime arama (/ara/oneri) -> anime sayfasi ->
- * bolum sayfasi -> embed kaynaklari -> mp4upload gibi hostlardan dogrudan video.
+ * bolum sayfasi -> embed kaynaklari -> desteklenen hostlardan dogrudan video.
  */
 "use strict";
 
@@ -15,7 +15,7 @@ var DEFAULT_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8"
 };
-var TIMEOUT_MS = 15000;
+var TIMEOUT_MS = 12000;
 
 function timeoutSignal(ms) {
     try {
@@ -39,6 +39,22 @@ function fetchText(url, headers) {
 
 function fetchJson(url, headers) {
     return fetchText(url, headers).then(function (t) { return JSON.parse(t); });
+}
+
+function pool(items, limit, fn) {
+    var results = new Array(items.length);
+    var next = 0;
+    function worker() {
+        if (next >= items.length) return Promise.resolve();
+        var i = next++;
+        return Promise.resolve(fn(items[i], i)).then(function (r) {
+            results[i] = r;
+            return worker();
+        });
+    }
+    var workers = [];
+    for (var w = 0; w < Math.min(limit, items.length); w++) workers.push(worker());
+    return Promise.all(workers).then(function () { return results; });
 }
 
 // ---------- TMDB ----------
@@ -137,108 +153,108 @@ function findEpisodeUrl(animeUrl, season, episode) {
         var eps = [];
         var m;
         while ((m = re.exec(html)) !== null) {
-            var url = m[1], slug = m[2], num = parseInt(m[3], 10);
+            var url = m[1], num = parseInt(m[3], 10);
             if (seen[url]) continue;
             seen[url] = true;
-            eps.push({ url: url, slug: slug, num: num });
+            eps.push({ url: url, num: num });
         }
         if (!eps.length) return null;
-        // ayni numaradan birden fazla varsa ilkini al
-        var s = season || 1;
         var wanted = episode || 1;
-        if (s === 1) {
-            var exact = eps.filter(function (e) { return e.num === wanted; })[0];
-            if (exact) return exact.url;
-        }
-        // sezon > 1: toplam bolum sayisini tahmin etmek zor; devam numarasi dene
-        var byNum = eps.filter(function (e) { return e.num === wanted; })[0];
-        if (byNum) return byNum.url;
-        return eps[0].url;
+        var exact = eps.filter(function (e) { return e.num === wanted; })[0];
+        return exact ? exact.url : eps[0].url;
     });
 }
 
 // ---------- embed cozumleme ----------
-function extractMp4Upload(embedUrl) {
-    return fetchText(embedUrl).then(function (html) {
-        var iframe = /<iframe[^>]+src="([^"]+)"/.exec(html);
-        if (!iframe) return [];
-        var playerUrl = iframe[1].replace(/&amp;/g, "&");
-        return fetchText(playerUrl, { "Referer": embedUrl }).then(function (player) {
-            var urls = [];
-            var re = /(?:src|file|source)\s*[:=]\s*["'](https?:\/\/[^"']+?\.mp4[^"']*)["']/g;
-            var m;
-            while ((m = re.exec(player)) !== null) {
-                if (!/\.mp4[a-z]/i.test(m[1])) urls.push(m[1]);
-            }
-            return urls.map(function (u, i) {
+function extractMp4UploadTarget(targetUrl, embedUrl) {
+    return fetchText(targetUrl, { "Referer": embedUrl }).then(function (player) {
+        var urls = [];
+        var re = /(?:src|file|source)\s*[:=]\s*["'](https?:\/\/[^"']+?\.mp4[^"']*)["']/g;
+        var m;
+        while ((m = re.exec(player)) !== null) {
+            if (!/\.mp4[a-z]/i.test(m[1])) urls.push(m[1]);
+        }
+        return urls.map(function (u, i) {
+            return {
+                name: "Turkanime - MP4Upload",
+                title: "MP4Upload" + (urls.length > 1 ? " " + (i + 1) : ""),
+                url: u,
+                quality: "Auto",
+                headers: { "Referer": "https://www.mp4upload.com/", "User-Agent": UA },
+                provider: "turkanime",
+                type: "mp4"
+            };
+        });
+    }).catch(function () { return []; });
+}
+
+function extractMailRuTarget(playerUrl, embedUrl) {
+    return fetchText(playerUrl, { "Referer": embedUrl }).then(function (player) {
+        var mm = /metadataUrl"\s*:\s*"([^"]+)"/.exec(player);
+        if (!mm) return [];
+        var metaUrl = mm[1].indexOf("//") === 0 ? "https:" + mm[1] : mm[1];
+        return fetchJson(metaUrl, { "Referer": playerUrl }).then(function (meta) {
+            var videos = (meta && meta.videos) || [];
+            return videos.map(function (v) {
+                var u = String(v.url || "");
+                if (u.indexOf("//") === 0) u = "https:" + u;
+                if (!u) return null;
                 return {
-                    name: "Turkanime - MP4Upload",
-                    title: "MP4Upload" + (urls.length > 1 ? " " + (i + 1) : ""),
+                    name: "Turkanime - Mail.ru",
+                    title: "Mail.ru " + (v.key || ""),
                     url: u,
-                    quality: "Auto",
-                    headers: { "Referer": "https://www.mp4upload.com/", "User-Agent": UA },
+                    quality: v.key || "Auto",
+                    headers: { "Referer": "https://my.mail.ru/", "User-Agent": UA },
                     provider: "turkanime",
                     type: "mp4"
                 };
-            });
+            }).filter(Boolean);
         });
     }).catch(function () { return []; });
 }
 
-function extractMailRu(embedUrl) {
-    return fetchText(embedUrl).then(function (html) {
-        var iframe = /<iframe[^>]+src="([^"]+)"/.exec(html);
-        if (!iframe) return [];
-        var playerUrl = iframe[1].replace(/&amp;/g, "&");
-        if (playerUrl.indexOf("mail.ru") === -1) return [];
-        return fetchText(playerUrl, { "Referer": embedUrl }).then(function (player) {
-            var mm = /metadataUrl"\s*:\s*"([^"]+)"/.exec(player);
-            if (!mm) return [];
-            var metaUrl = mm[1].indexOf("//") === 0 ? "https:" + mm[1] : mm[1];
-            return fetchJson(metaUrl, { "Referer": playerUrl }).then(function (meta) {
-                var videos = (meta && meta.videos) || [];
-                return videos.map(function (v) {
-                    var u = String(v.url || "");
-                    if (u.indexOf("//") === 0) u = "https:" + u;
-                    if (!u) return null;
-                    return {
-                        name: "Turkanime - Mail.ru",
-                        title: "Mail.ru " + (v.key || ""),
-                        url: u,
-                        quality: v.key || "Auto",
-                        headers: { "Referer": "https://my.mail.ru/", "User-Agent": UA },
-                        provider: "turkanime",
-                        type: "mp4"
-                    };
-                }).filter(Boolean);
-            });
-        });
-    }).catch(function () { return []; });
-}
-
-function extractGenericDirect(embedUrl) {
-    // bazi hostlar dogrudan embed sayfasinda video linki verir
-    return fetchText(embedUrl).then(function (html) {
-        var out = [];
-        var re = /https?:\/\/[^"'\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\s<>]*)?/g;
+function extractSendVidTarget(targetUrl, embedUrl) {
+    return fetchText(targetUrl, { "Referer": embedUrl }).then(function (html) {
+        var urls = [];
+        var re = /https?:\/\/[^"'\s<>]+?\.mp4(?:\?[^"'\s<>]*)?/g;
         var m;
         while ((m = re.exec(html)) !== null) {
-            var u = m[0];
-            // sadece gercek medya uzantisiyla biten yollari kabul et
-            var path = u.split("?")[0].toLowerCase();
-            if (!/\.(mp4|m3u8)$/.test(path)) continue;
-            out.push({
-                name: "Turkanime",
-                title: "Embed",
+            if (!/\.mp4[a-z]/i.test(m[0])) urls.push(m[0]);
+        }
+        return urls.map(function (u) {
+            return {
+                name: "Turkanime - SendVid",
+                title: "SendVid",
                 url: u,
                 quality: "Auto",
-                headers: { "Referer": embedUrl, "User-Agent": UA },
+                headers: { "Referer": "https://sendvid.com/", "User-Agent": UA },
                 provider: "turkanime",
-                type: path.slice(-5) === ".m3u8" ? "m3u8" : "mp4"
-            });
-        }
-        return out;
+                type: "mp4"
+            };
+        });
     }).catch(function () { return []; });
+}
+
+function detectEmbed(embedUrl) {
+    return fetchText(embedUrl).then(function (html) {
+        var iframe = /<iframe[^>]+src="([^"]+)"/.exec(html);
+        var target = iframe ? iframe[1].replace(/&amp;/g, "&") : "";
+        var m = /^https?:\/\/([^\/]+)/.exec(target);
+        return { embed: embedUrl, target: target, host: m ? m[1].toLowerCase() : "" };
+    }).catch(function () {
+        return { embed: embedUrl, target: "", host: "" };
+    });
+}
+
+function isSupported(host) {
+    return host.indexOf("mail.ru") !== -1 || host.indexOf("mp4upload") !== -1 || host.indexOf("sendvid") !== -1;
+}
+
+function extractSupported(info) {
+    if (info.host.indexOf("mail.ru") !== -1) return extractMailRuTarget(info.target, info.embed);
+    if (info.host.indexOf("mp4upload") !== -1) return extractMp4UploadTarget(info.target, info.embed);
+    if (info.host.indexOf("sendvid") !== -1) return extractSendVidTarget(info.target, info.embed);
+    return Promise.resolve([]);
 }
 
 function dedupe(streams) {
@@ -250,10 +266,15 @@ function dedupe(streams) {
     });
 }
 
-function extractFromEmbed(embedUrl) {
-    return extractMp4Upload(embedUrl).then(function (streams) {
-        if (streams.length) return streams;
-        return extractMailRu(embedUrl);
+function trySourcesSequentially(sources, index, streams) {
+    if (index >= sources.length || streams.length >= 3) return Promise.resolve(streams);
+    return detectEmbed(sources[index].url).then(function (info) {
+        if (!isSupported(info.host)) return trySourcesSequentially(sources, index + 1, streams);
+        return extractSupported(info).then(function (got) {
+            var next = dedupe(streams.concat(got));
+            if (next.length >= 2) return next;
+            return trySourcesSequentially(sources, index + 1, next);
+        });
     });
 }
 
@@ -285,14 +306,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
                 console.log("[Turkanime] bolum: " + epUrl);
                 return getEmbedSources(epUrl).then(function (sources) {
                     if (!sources.length) return [];
-                    var picks = sources.slice(0, 12);
-                    return Promise.all(picks.map(function (src) {
-                        return extractFromEmbed(src.url);
-                    })).then(function (lists) {
-                        var all = [];
-                        lists.forEach(function (l) { all = all.concat(l); });
-                        return dedupe(all);
-                    });
+                    return trySourcesSequentially(sources, 0, []);
                 });
             });
         });
