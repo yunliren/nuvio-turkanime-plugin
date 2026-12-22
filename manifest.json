@@ -1,0 +1,23 @@
+{
+  "name": "Turkanime",
+  "version": "1.0.0",
+  "scrapers": [
+    {
+      "id": "turkanime",
+      "name": "Turkanime",
+      "description": "Türkçe altyazılı anime kaynağı - turkanime.to",
+      "version": "1.0.0",
+      "author": "yunliren",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/turkanime.js",
+      "enabled": true,
+      "hasSettings": false,
+      "logo": "https://turkanime.to/favicon.ico",
+      "contentLanguage": ["tr"],
+      "formats": ["mp4"],
+      "limited": false,
+      "disabledPlatforms": [],
+      "supportsExternalPlayer": true
+    }
+  ]
+}
